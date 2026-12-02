@@ -415,13 +415,11 @@ resource "google_compute_backend_service" "default" {
 
 ```hcl
 resource "google_compute_network" "custom" {
-  provider              = google-beta
   name                    = "custom-vpc"
   auto_create_subnetworks = false
 }
 
 resource "google_compute_subnetwork" "default" {
-  provider              = google-beta
   name          = "custom-subnet"
   ip_cidr_range = "10.0.0.0/24"
   region        = "us-central1"
@@ -429,7 +427,6 @@ resource "google_compute_subnetwork" "default" {
 }
 
 resource "google_compute_instance_template" "default" {
-  provider              = google-beta
   name                  = "instance-template"
   machine_type          = "e2-micro"
 
@@ -456,7 +453,6 @@ resource "google_compute_instance_template" "default" {
 }
 
 resource "google_compute_region_instance_group_manager" "foobar" {
-  provider              = google-beta
   name               = "instance-group-manager"
   base_instance_name = "vm"
   region             = "us-central1"
@@ -469,7 +465,6 @@ resource "google_compute_region_instance_group_manager" "foobar" {
 }
 
 resource "google_compute_backend_service" "default" {
-  provider              = google-beta
   name                  = "backend-service"
   description           = "Hello World 1234"
   port_name             = "http"
@@ -487,7 +482,6 @@ resource "google_compute_backend_service" "default" {
 }
 
 resource "google_compute_health_check" "default" {
-  provider              = google-beta
   name = "health-check"
 
   http_health_check {
@@ -796,7 +790,6 @@ resource "google_compute_url_map" "default" {
 
 ```hcl
 resource "google_compute_backend_service" "default" {
-  provider              = google-beta
   name                  = "backend-service"
   load_balancing_scheme = "INTERNAL_MANAGED"
   dynamic_forwarding {
@@ -1153,7 +1146,7 @@ The following arguments are supported:
   Structure is [documented below](#nested_network_pass_through_lb_traffic_policy).
 
 * `dynamic_forwarding` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   Dynamic forwarding configuration. This field is used to configure the backend service with dynamic forwarding
   feature which together with Service Extension allows customized and complex routing logic.
   Structure is [documented below](#nested_dynamic_forwarding).
@@ -1282,23 +1275,23 @@ The following arguments are supported:
   CPU utilization target for the group. Valid range is [0.0, 1.0].
 
 * `max_in_flight_requests` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   Defines a maximum number of in-flight requests for the whole NEG
   or instance group. Not available if backend's balancingMode is RATE
   or CONNECTION.
 
 * `max_in_flight_requests_per_instance` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   Defines a maximum number of in-flight requests for a single VM.
   Not available if backend's balancingMode is RATE or CONNECTION.
 
 * `max_in_flight_requests_per_endpoint` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   Defines a maximum number of in-flight requests for a single endpoint.
   Not available if backend's balancingMode is RATE or CONNECTION.
 
 * `traffic_duration` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   This field specifies how long a connection should be kept alive for:
   - LONG: Most of the requests are expected to take more than multiple
     seconds to finish.
@@ -1992,7 +1985,7 @@ The following arguments are supported:
 <a name="nested_dynamic_forwarding"></a>The `dynamic_forwarding` block supports:
 
 * `ip_port_selection` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   IP:PORT based dynamic forwarding configuration.
   Structure is [documented below](#nested_dynamic_forwarding_ip_port_selection).
 
@@ -2005,7 +1998,7 @@ The following arguments are supported:
 <a name="nested_dynamic_forwarding_ip_port_selection"></a>The `ip_port_selection` block supports:
 
 * `enabled` -
-  (Optional, [Beta](../guides/provider_versions.html.markdown))
+  (Optional)
   A boolean flag enabling IP:PORT based dynamic forwarding.
 
 <a name="nested_dynamic_forwarding_forward_proxy"></a>The `forward_proxy` block supports:

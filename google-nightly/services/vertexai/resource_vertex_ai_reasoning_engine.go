@@ -1222,10 +1222,7 @@ governed_access_path is CLIENT_TO_AGENT.`,
 										Type:         schema.TypeString,
 										Optional:     true,
 										ValidateFunc: verify.ValidateEnum([]string{"STABLE", "EXPERIMENTAL", ""}),
-										Description: `Optional. The agent server mode specifies what features are used when deploy the agent to agent engine.
-Possible values:
-* 'STABLE': Stable agent server mode.
-* 'EXPERIMENTAL': Experimental agent server mode. Possible values: ["STABLE", "EXPERIMENTAL"]`,
+										Description:  `Optional. The agent server mode specifies what features are used when deploy the agent to agent engine. Possible values: ["STABLE", "EXPERIMENTAL"]`,
 									},
 									"container_concurrency": {
 										Type:     schema.TypeInt,
@@ -1394,7 +1391,6 @@ Platform Reasoning Engine service Agent.`,
 							Description: `Optional. The identity type to use for the Reasoning Engine.
 If not specified, the 'service_account' field will be used if set,
 otherwise the default Vertex AI Reasoning Engine Service Agent in the project will be used.
-Possible values:
 * 'SERVICE_ACCOUNT': Use a custom service account if the 'service_account' field is set, otherwise use the default Vertex AI Reasoning Engine Service Agent in the project.
 * 'AGENT_IDENTITY': Use Agent Identity. The 'service_account' field must not be set. Possible values: ["SERVICE_ACCOUNT", "AGENT_IDENTITY"]`,
 						},
@@ -1522,6 +1518,31 @@ Agent in the project will be used.`,
 															},
 														},
 													},
+												},
+											},
+										},
+									},
+									"git_source": {
+										Type:        schema.TypeList,
+										Optional:    true,
+										Description: `Specification for source code to be fetched from a public Git repository.`,
+										MaxItems:    1,
+										Elem: &schema.Resource{
+											Schema: map[string]*schema.Schema{
+												"revision": {
+													Type:        schema.TypeString,
+													Required:    true,
+													Description: `The revision to fetch from the Git repository: a branch, a tag, or a full commit SHA. Abbreviated commit SHAs are not supported.`,
+												},
+												"url": {
+													Type:        schema.TypeString,
+													Required:    true,
+													Description: `The HTTPS URL of the public Git repository to clone.`,
+												},
+												"dir": {
+													Type:        schema.TypeString,
+													Optional:    true,
+													Description: `Directory, relative to the source root, in which to run the build.`,
 												},
 											},
 										},
@@ -2857,6 +2878,8 @@ func flattenVertexAIReasoningEngineSpecSourceCodeSpec(v interface{}, d *schema.R
 		flattenVertexAIReasoningEngineSpecSourceCodeSpecPythonSpec(original["pythonSpec"], d, config)
 	transformed["developer_connect_source"] =
 		flattenVertexAIReasoningEngineSpecSourceCodeSpecDeveloperConnectSource(original["developerConnectSource"], d, config)
+	transformed["git_source"] =
+		flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSource(original["gitSource"], d, config)
 	transformed["agent_config_source"] =
 		flattenVertexAIReasoningEngineSpecSourceCodeSpecAgentConfigSource(original["agentConfigSource"], d, config)
 	return []interface{}{transformed}
@@ -2956,6 +2979,35 @@ func flattenVertexAIReasoningEngineSpecSourceCodeSpecDeveloperConnectSourceConfi
 }
 
 func flattenVertexAIReasoningEngineSpecSourceCodeSpecDeveloperConnectSourceConfigRevision(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSource(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["url"] =
+		flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceUrl(original["url"], d, config)
+	transformed["dir"] =
+		flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceDir(original["dir"], d, config)
+	transformed["revision"] =
+		flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceRevision(original["revision"], d, config)
+	return []interface{}{transformed}
+}
+func flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceUrl(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceDir(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenVertexAIReasoningEngineSpecSourceCodeSpecGitSourceRevision(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
 	return v
 }
 
@@ -4784,6 +4836,13 @@ func expandVertexAIReasoningEngineSpecSourceCodeSpec(v interface{}, d tpgresourc
 		transformed["developerConnectSource"] = transformedDeveloperConnectSource
 	}
 
+	transformedGitSource, err := expandVertexAIReasoningEngineSpecSourceCodeSpecGitSource(original["git_source"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedGitSource); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["gitSource"] = transformedGitSource
+	}
+
 	transformedAgentConfigSource, err := expandVertexAIReasoningEngineSpecSourceCodeSpecAgentConfigSource(original["agent_config_source"], d, config)
 	if err != nil {
 		return nil, err
@@ -4984,6 +5043,54 @@ func expandVertexAIReasoningEngineSpecSourceCodeSpecDeveloperConnectSourceConfig
 }
 
 func expandVertexAIReasoningEngineSpecSourceCodeSpecDeveloperConnectSourceConfigRevision(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandVertexAIReasoningEngineSpecSourceCodeSpecGitSource(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedUrl, err := expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceUrl(original["url"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedUrl); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["url"] = transformedUrl
+	}
+
+	transformedDir, err := expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceDir(original["dir"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedDir); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["dir"] = transformedDir
+	}
+
+	transformedRevision, err := expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceRevision(original["revision"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedRevision); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["revision"] = transformedRevision
+	}
+
+	return transformed, nil
+}
+
+func expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceUrl(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceDir(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandVertexAIReasoningEngineSpecSourceCodeSpecGitSourceRevision(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
 

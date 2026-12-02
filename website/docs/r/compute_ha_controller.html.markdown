@@ -721,7 +721,7 @@ The following arguments are supported:
 
 * `type` -
   (Optional)
-  Specifies the type of reservation from which this instance can consume resources. Possible values:
+  Specifies the type of reservation from which this instance can consume resources.
   - `NO_RESERVATION`: The instance doesn't consume any reservations, even if existing, matching reservations have capacity available.
   - `ANY_RESERVATION`: The instance automatically consumes any reservation with matching properties.
   - `SPECIFIC_RESERVATION`: The instance consumes a specific, matching reservation. You must also provide key and values to consume the reservation. Otherwise, you encounter errors.
@@ -755,7 +755,6 @@ The following arguments are supported:
 * `operator` -
   (Required)
   Defines the operation of node selection.
-  Possible values:
   - `IN`: Requires Compute Engine to seek for matched nodes.
   - `NOT_IN`: Requires Compute Engine to avoid certain nodes.
 
@@ -798,7 +797,6 @@ The following arguments are supported:
 * `stack_type` -
   (Optional)
   Determine which IP addresses to automatically create.
-  Possible values:
   - `IPV4_ONLY`: Assign IPv4 address only.
   - `IPV4_IPV6`: Assign both IPv4 and IPv6 addresses.
   - `IPV6_ONLY`: Assign IPv6 address only.

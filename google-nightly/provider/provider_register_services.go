@@ -34,6 +34,7 @@ import (
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/apphub"
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/artifactregistry"
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/assuredworkloads"
+	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/assuredworkloadsv2"
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/backupdr"
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/beyondcorp"
 	_ "github.com/hashicorp/terraform-provider-google-nightly/google-nightly/services/biglake"

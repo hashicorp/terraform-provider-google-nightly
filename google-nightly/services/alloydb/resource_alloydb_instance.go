@@ -54,13 +54,16 @@ import (
 )
 
 // Retry when the AlloyDB API returns a 400 that the instance is currently undergoing another update operation
-// or a 409 that it is unable to queue the operation.
+// or background instant-provisioning setup is still in progress, or a 409 that it is unable to queue the operation.
 func IsAlloyDbInstanceUpdatingError(err error) (bool, string) {
 	if gerr, ok := err.(*googleapi.Error); ok {
 		bodyLower := strings.ToLower(gerr.Body)
 		msgLower := strings.ToLower(gerr.Message)
 		if gerr.Code == 400 && (strings.Contains(bodyLower, "the instance is currently undergoing another update operation") || strings.Contains(msgLower, "the instance is currently undergoing another update operation")) {
 			return true, "Instance is undergoing another update operation"
+		}
+		if gerr.Code == 400 && (strings.Contains(bodyLower, "background setup in progress") || strings.Contains(msgLower, "background setup in progress")) {
+			return true, "Waiting for background setup to finish"
 		}
 		if gerr.Code == 409 && (strings.Contains(bodyLower, "unable to queue the operation") || strings.Contains(msgLower, "unable to queue the operation")) {
 			return true, "Waiting for other enqueued operations to finish"
@@ -71,6 +74,9 @@ func IsAlloyDbInstanceUpdatingError(err error) (bool, string) {
 		errLower := strings.ToLower(err.Error())
 		if strings.Contains(errLower, "the instance is currently undergoing another update operation") {
 			return true, "Instance is undergoing another update operation"
+		}
+		if strings.Contains(errLower, "background setup in progress") {
+			return true, "Waiting for background setup to finish"
 		}
 		if strings.Contains(errLower, "unable to queue the operation") {
 			return true, "Waiting for other enqueued operations to finish"
@@ -463,6 +469,14 @@ These should be specified as project numbers only.`,
 								ValidateFunc: verify.ValidateRegexp(`^\d+$`),
 							},
 						},
+						"psc_auto_connection_policy_state": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: verify.ValidateEnum([]string{"ENABLED", "DISABLED", ""}),
+							Description: `Configuration for setting up PSC auto connection policy for the instance.
+If unspecified, PSC auto connection policy is disabled for older instances and enabled by default for new instances.
+Use 'psc_instance_info.effective_psc_auto_connection_policy' to check the effective state of PSC auto connection policy. Possible values: ["ENABLED", "DISABLED"]`,
+						},
 						"psc_auto_connections": {
 							Type:        schema.TypeList,
 							Optional:    true,
@@ -490,10 +504,47 @@ and not the project number).`,
 										Computed:    true,
 										Description: `The status of the service connection policy.`,
 									},
+									"dns_automation_infos": {
+										Type:        schema.TypeList,
+										Computed:    true,
+										Description: `List of DNS automation info for the PSC auto connection.`,
+										Elem: &schema.Resource{
+											Schema: map[string]*schema.Schema{
+												"fully_qualified_domain_name": {
+													Type:     schema.TypeString,
+													Computed: true,
+													Description: `The fully qualified domain name of the instance for DNS automation.
+Example: '<uid>.<uid>.<region>.alloydb.goog.'.`,
+												},
+												"state": {
+													Type:     schema.TypeString,
+													Computed: true,
+													Description: `The state of the DNS automation.
+Possible values are: 'STATE_UNSPECIFIED', 'PENDING_CREATE', 'ACTIVE', 'PENDING_DELETE', 'CREATE_FAILED', 'DELETE_FAILED'.`,
+												},
+											},
+										},
+									},
 									"ip_address": {
 										Type:        schema.TypeString,
 										Computed:    true,
 										Description: `The IP address of the PSC service automation endpoint.`,
+									},
+									"service_connection_policy": {
+										Type:     schema.TypeString,
+										Computed: true,
+										Description: `The PSC service connection policy name. The format is
+'projects/<PROJECT_ID>/regions/<REGION_ID>/serviceConnectionPolicies/<alloydb-$NETWORK-$RANDOM-scp>'.`,
+									},
+									"service_connection_policy_creation_state": {
+										Type:     schema.TypeString,
+										Computed: true,
+										Description: `The creation state or result of the connection policy.
+Possible values include:
+- 'ACTIVE': The policy was created successfully.
+- 'PERMISSION_DENIED': Sufficient permissions were not provided.
+Note that this field is an unstructured output and customers should not
+rely on the specific string value or error message directly.`,
 									},
 									"status": {
 										Type:        schema.TypeString,
@@ -502,6 +553,14 @@ and not the project number).`,
 									},
 								},
 							},
+						},
+						"psc_auto_dns_state": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: verify.ValidateEnum([]string{"PSC_AUTO_DNS_STATE_ENABLED", "PSC_AUTO_DNS_STATE_DISABLED", ""}),
+							Description: `Configuration for setting up PSC auto DNS for the instance.
+If unspecified, PSC auto DNS is disabled for older instances and enabled by default for new instances.
+Use 'psc_instance_info.effective_psc_auto_dns_enabled' to check the effective state of PSC auto DNS. Possible values: ["PSC_AUTO_DNS_STATE_ENABLED", "PSC_AUTO_DNS_STATE_DISABLED"]`,
 						},
 						"psc_interface_configs": {
 							Type:     schema.TypeList,
@@ -574,6 +633,127 @@ The name of the resource will be in the format of
 				MaxItems:    1,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
+						"auto_scaling_config": {
+							Type:     schema.TypeList,
+							Optional: true,
+							Description: `Autoscaling configuration for the read pool instance. If not set, the
+read pool instance will not be autoscaled.`,
+							MaxItems: 1,
+							Elem: &schema.Resource{
+								Schema: map[string]*schema.Schema{
+									"policy": {
+										Type:        schema.TypeList,
+										Optional:    true,
+										Description: `Policy for the MIG autoscaler.`,
+										MaxItems:    1,
+										Elem: &schema.Resource{
+											Schema: map[string]*schema.Schema{
+												"connections_count": {
+													Type:     schema.TypeList,
+													Optional: true,
+													Description: `Connections count policy for the autoscaler. If not set, the
+autoscaler will not use connection count for scaling.`,
+													MaxItems: 1,
+													Elem: &schema.Resource{
+														Schema: map[string]*schema.Schema{
+															"target_count": {
+																Type:     schema.TypeInt,
+																Optional: true,
+																Description: `The target number of connections for the autoscaler to scale the
+instance to.`,
+															},
+														},
+													},
+												},
+												"cool_down_period_sec": {
+													Type:     schema.TypeInt,
+													Computed: true,
+													Optional: true,
+													Description: `The period of time in seconds after a new node is created before the
+autoscaler will incorporate its resource usage (e.g. CPU utilization)
+into the autoscaling recommendation algorithm.`,
+												},
+												"cpu_utilization": {
+													Type:        schema.TypeList,
+													Optional:    true,
+													Description: `CPU utilization policy for the autoscaler.`,
+													MaxItems:    1,
+													Elem: &schema.Resource{
+														Schema: map[string]*schema.Schema{
+															"utilization_target": {
+																Type:        schema.TypeFloat,
+																Optional:    true,
+																Description: `Target CPU utilization as a float between 0 and 1.`,
+															},
+														},
+													},
+												},
+												"enabled": {
+													Type:     schema.TypeBool,
+													Optional: true,
+													Description: `If true, autoscaling is enabled for the instance. If not set, the
+default value is false.`,
+												},
+												"max_node_count": {
+													Type:        schema.TypeInt,
+													Optional:    true,
+													Description: `Maximum number of nodes for the autoscaler.`,
+												},
+											},
+										},
+									},
+									"schedules": {
+										Type:     schema.TypeList,
+										Optional: true,
+										Description: `Optional list of schedules for the MIG autoscaler. If not set, no
+schedules are created.`,
+										Elem: &schema.Resource{
+											Schema: map[string]*schema.Schema{
+												"cron_expression": {
+													Type:     schema.TypeString,
+													Optional: true,
+													Description: `Cron expression for the triggering the schedule. See
+https://cloud.google.com/compute/docs/autoscaler/scaling-schedules#cron_expressions
+for the syntax.`,
+												},
+												"description": {
+													Type:        schema.TypeString,
+													Optional:    true,
+													Description: `Description of the schedule.`,
+												},
+												"disabled": {
+													Type:        schema.TypeBool,
+													Optional:    true,
+													Description: `If true, the schedule is disabled.`,
+												},
+												"duration_sec": {
+													Type:        schema.TypeInt,
+													Optional:    true,
+													Description: `Duration of the schedule.`,
+												},
+												"min_node_count": {
+													Type:        schema.TypeInt,
+													Optional:    true,
+													Description: `Minimum number of nodes in while the schedule is active.`,
+												},
+												"name": {
+													Type:        schema.TypeString,
+													Optional:    true,
+													Description: `Name of the schedule.`,
+												},
+												"time_zone": {
+													Type:     schema.TypeString,
+													Computed: true,
+													Optional: true,
+													Description: `The location-based IANA time zone for interpreting the schedule's start
+time. If no time zone is provided, UTC is used by default.`,
+												},
+											},
+										},
+									},
+								},
+							},
+						},
 						"node_count": {
 							Type:        schema.TypeInt,
 							Optional:    true,
@@ -617,6 +797,34 @@ networkConfig.enableOutboundPublicIp is set to true. These IP addresses are used
 for outbound connections.`,
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
+				},
+			},
+			"psc_instance_info": {
+				Type:        schema.TypeList,
+				Computed:    true,
+				Description: `Information about the Private Service Connect (PSC) for the instance.`,
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"effective_psc_auto_connection_policy": {
+							Type:     schema.TypeBool,
+							Computed: true,
+							Description: `Indicates if the PSC auto connection policy is enabled for the instance.
+For older instances, this will be off by default, but for newer instances, this will be auto-enabled.`,
+						},
+						"effective_psc_auto_dns_enabled": {
+							Type:        schema.TypeBool,
+							Computed:    true,
+							Description: `The effective state of the PSC auto DNS for the instance.`,
+						},
+						"psc_auto_dns_names": {
+							Type:        schema.TypeList,
+							Computed:    true,
+							Description: `Specifies the auto DNS names for the instance.`,
+							Elem: &schema.Schema{
+								Type: schema.TypeString,
+							},
+						},
+					},
 				},
 			},
 			"public_ip_address": {
@@ -1472,6 +1680,8 @@ func flattenAlloydbInstanceReadPoolConfig(v interface{}, d *schema.ResourceData,
 	transformed := make(map[string]interface{})
 	transformed["node_count"] =
 		flattenAlloydbInstanceReadPoolConfigNodeCount(original["nodeCount"], d, config)
+	transformed["auto_scaling_config"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfig(original["autoScalingConfig"], d, config)
 	return []interface{}{transformed}
 }
 func flattenAlloydbInstanceReadPoolConfigNodeCount(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
@@ -1489,6 +1699,206 @@ func flattenAlloydbInstanceReadPoolConfigNodeCount(v interface{}, d *schema.Reso
 	}
 
 	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfig(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["policy"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicy(original["policy"], d, config)
+	transformed["schedules"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedules(original["schedules"], d, config)
+	return []interface{}{transformed}
+}
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicy(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["enabled"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyEnabled(original["enabled"], d, config)
+	transformed["max_node_count"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyMaxNodeCount(original["maxNodeCount"], d, config)
+	transformed["cool_down_period_sec"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCoolDownPeriodSec(original["coolDownPeriodSec"], d, config)
+	transformed["cpu_utilization"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilization(original["cpuUtilization"], d, config)
+	transformed["connections_count"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCount(original["connectionsCount"], d, config)
+	return []interface{}{transformed}
+}
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyEnabled(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyMaxNodeCount(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	// Handles the string fixed64 format
+	if strVal, ok := v.(string); ok {
+		if intVal, err := tpgresource.StringToFixed64(strVal); err == nil {
+			return intVal
+		}
+	}
+
+	// number values are represented as float64
+	if floatVal, ok := v.(float64); ok {
+		intVal := int(floatVal)
+		return intVal
+	}
+
+	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCoolDownPeriodSec(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	// Handles the string fixed64 format
+	if strVal, ok := v.(string); ok {
+		if intVal, err := tpgresource.StringToFixed64(strVal); err == nil {
+			return intVal
+		}
+	}
+
+	// number values are represented as float64
+	if floatVal, ok := v.(float64); ok {
+		intVal := int(floatVal)
+		return intVal
+	}
+
+	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilization(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["utilization_target"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilizationUtilizationTarget(original["utilizationTarget"], d, config)
+	return []interface{}{transformed}
+}
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilizationUtilizationTarget(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCount(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["target_count"] =
+		flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCountTargetCount(original["targetCount"], d, config)
+	return []interface{}{transformed}
+}
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCountTargetCount(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	// Handles the string fixed64 format
+	if strVal, ok := v.(string); ok {
+		if intVal, err := tpgresource.StringToFixed64(strVal); err == nil {
+			return intVal
+		}
+	}
+
+	// number values are represented as float64
+	if floatVal, ok := v.(float64); ok {
+		intVal := int(floatVal)
+		return intVal
+	}
+
+	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedules(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return v
+	}
+	l := v.([]interface{})
+	transformed := make([]interface{}, 0, len(l))
+	for i, raw := range l {
+		_ = i
+		original := raw.(map[string]interface{})
+		if len(original) < 1 {
+			// Do not include empty json objects coming back from the api
+			continue
+		}
+		transformed = append(transformed, map[string]interface{}{
+			"name":            flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesName(original["name"], d, config),
+			"cron_expression": flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesCronExpression(original["cronExpression"], d, config),
+			"duration_sec":    flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDurationSec(original["durationSec"], d, config),
+			"min_node_count":  flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesMinNodeCount(original["minNodeCount"], d, config),
+			"time_zone":       flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesTimeZone(original["timeZone"], d, config),
+			"disabled":        flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDisabled(original["disabled"], d, config),
+			"description":     flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDescription(original["description"], d, config),
+		})
+	}
+	return transformed
+}
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesName(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesCronExpression(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDurationSec(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	// Handles the string fixed64 format
+	if strVal, ok := v.(string); ok {
+		if intVal, err := tpgresource.StringToFixed64(strVal); err == nil {
+			return intVal
+		}
+	}
+
+	// number values are represented as float64
+	if floatVal, ok := v.(float64); ok {
+		intVal := int(floatVal)
+		return intVal
+	}
+
+	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesMinNodeCount(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	// Handles the string fixed64 format
+	if strVal, ok := v.(string); ok {
+		if intVal, err := tpgresource.StringToFixed64(strVal); err == nil {
+			return intVal
+		}
+	}
+
+	// number values are represented as float64
+	if floatVal, ok := v.(float64); ok {
+		intVal := int(floatVal)
+		return intVal
+	}
+
+	return v // let terraform core handle it otherwise
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesTimeZone(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDisabled(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDescription(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
 }
 
 func flattenAlloydbInstanceMachineConfig(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
@@ -1582,6 +1992,10 @@ func flattenAlloydbInstancePscInstanceConfig(v interface{}, d *schema.ResourceDa
 		flattenAlloydbInstancePscInstanceConfigPscInterfaceConfigs(original["pscInterfaceConfigs"], d, config)
 	transformed["psc_auto_connections"] =
 		flattenAlloydbInstancePscInstanceConfigPscAutoConnections(original["pscAutoConnections"], d, config)
+	transformed["psc_auto_dns_state"] =
+		flattenAlloydbInstancePscInstanceConfigPscAutoDnsState(original["pscAutoDnsState"], d, config)
+	transformed["psc_auto_connection_policy_state"] =
+		flattenAlloydbInstancePscInstanceConfigPscAutoConnectionPolicyState(original["pscAutoConnectionPolicyState"], d, config)
 	return []interface{}{transformed}
 }
 func flattenAlloydbInstancePscInstanceConfigServiceAttachmentLink(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
@@ -1633,11 +2047,14 @@ func flattenAlloydbInstancePscInstanceConfigPscAutoConnections(v interface{}, d 
 			continue
 		}
 		transformed = append(transformed, map[string]interface{}{
-			"consumer_project":        flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerProject(original["consumerProject"], d, config),
-			"consumer_network":        flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetwork(original["consumerNetwork"], d, config),
-			"ip_address":              flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsIpAddress(original["ipAddress"], d, config),
-			"status":                  flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsStatus(original["status"], d, config),
-			"consumer_network_status": flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetworkStatus(original["consumerNetworkStatus"], d, config),
+			"consumer_project":          flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerProject(original["consumerProject"], d, config),
+			"consumer_network":          flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetwork(original["consumerNetwork"], d, config),
+			"ip_address":                flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsIpAddress(original["ipAddress"], d, config),
+			"status":                    flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsStatus(original["status"], d, config),
+			"consumer_network_status":   flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetworkStatus(original["consumerNetworkStatus"], d, config),
+			"service_connection_policy": flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicy(original["serviceConnectionPolicy"], d, config),
+			"service_connection_policy_creation_state": flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicyCreationState(original["serviceConnectionPolicyCreationState"], d, config),
+			"dns_automation_infos":                     flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfos(original["dnsAutomationInfos"], d, config),
 		})
 	}
 	return transformed
@@ -1659,6 +2076,76 @@ func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsStatus(v interface
 }
 
 func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetworkStatus(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicy(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicyCreationState(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfos(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return v
+	}
+	l := v.([]interface{})
+	transformed := make([]interface{}, 0, len(l))
+	for i, raw := range l {
+		_ = i
+		original := raw.(map[string]interface{})
+		if len(original) < 1 {
+			// Do not include empty json objects coming back from the api
+			continue
+		}
+		transformed = append(transformed, map[string]interface{}{
+			"state":                       flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosState(original["state"], d, config),
+			"fully_qualified_domain_name": flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosFullyQualifiedDomainName(original["fullyQualifiedDomainName"], d, config),
+		})
+	}
+	return transformed
+}
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosState(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosFullyQualifiedDomainName(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoDnsState(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceConfigPscAutoConnectionPolicyState(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceInfo(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	transformed := make(map[string]interface{})
+	transformed["effective_psc_auto_dns_enabled"] =
+		flattenAlloydbInstancePscInstanceInfoEffectivePscAutoDnsEnabled(original["effectivePscAutoDnsEnabled"], d, config)
+	transformed["psc_auto_dns_names"] =
+		flattenAlloydbInstancePscInstanceInfoPscAutoDnsNames(original["pscAutoDnsNames"], d, config)
+	transformed["effective_psc_auto_connection_policy"] =
+		flattenAlloydbInstancePscInstanceInfoEffectivePscAutoConnectionPolicy(original["effectivePscAutoConnectionPolicy"], d, config)
+	return []interface{}{transformed}
+}
+func flattenAlloydbInstancePscInstanceInfoEffectivePscAutoDnsEnabled(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceInfoPscAutoDnsNames(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenAlloydbInstancePscInstanceInfoEffectivePscAutoConnectionPolicy(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
 	return v
 }
 
@@ -2027,10 +2514,255 @@ func expandAlloydbInstanceReadPoolConfig(v interface{}, d tpgresource.TerraformR
 		transformed["nodeCount"] = transformedNodeCount
 	}
 
+	transformedAutoScalingConfig, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfig(original["auto_scaling_config"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedAutoScalingConfig); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["autoScalingConfig"] = transformedAutoScalingConfig
+	}
+
 	return transformed, nil
 }
 
 func expandAlloydbInstanceReadPoolConfigNodeCount(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfig(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedPolicy, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicy(original["policy"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedPolicy); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["policy"] = transformedPolicy
+	}
+
+	transformedSchedules, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedules(original["schedules"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedSchedules); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["schedules"] = transformedSchedules
+	}
+
+	return transformed, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicy(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedEnabled, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyEnabled(original["enabled"], d, config)
+	if err != nil {
+		return nil, err
+	} else {
+		transformed["enabled"] = transformedEnabled
+	}
+
+	transformedMaxNodeCount, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyMaxNodeCount(original["max_node_count"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedMaxNodeCount); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["maxNodeCount"] = transformedMaxNodeCount
+	}
+
+	transformedCoolDownPeriodSec, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCoolDownPeriodSec(original["cool_down_period_sec"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedCoolDownPeriodSec); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["coolDownPeriodSec"] = transformedCoolDownPeriodSec
+	}
+
+	transformedCpuUtilization, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilization(original["cpu_utilization"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedCpuUtilization); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["cpuUtilization"] = transformedCpuUtilization
+	}
+
+	transformedConnectionsCount, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCount(original["connections_count"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedConnectionsCount); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["connectionsCount"] = transformedConnectionsCount
+	}
+
+	return transformed, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyEnabled(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyMaxNodeCount(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCoolDownPeriodSec(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilization(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedUtilizationTarget, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilizationUtilizationTarget(original["utilization_target"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedUtilizationTarget); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["utilizationTarget"] = transformedUtilizationTarget
+	}
+
+	return transformed, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyCpuUtilizationUtilizationTarget(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCount(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedTargetCount, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCountTargetCount(original["target_count"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedTargetCount); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["targetCount"] = transformedTargetCount
+	}
+
+	return transformed, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigPolicyConnectionsCountTargetCount(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedules(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	req := make([]interface{}, 0, len(l))
+	for _, raw := range l {
+		if raw == nil {
+			continue
+		}
+		original := raw.(map[string]interface{})
+		transformed := make(map[string]interface{})
+
+		transformedName, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesName(original["name"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedName); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["name"] = transformedName
+		}
+
+		transformedCronExpression, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesCronExpression(original["cron_expression"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedCronExpression); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["cronExpression"] = transformedCronExpression
+		}
+
+		transformedDurationSec, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDurationSec(original["duration_sec"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedDurationSec); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["durationSec"] = transformedDurationSec
+		}
+
+		transformedMinNodeCount, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesMinNodeCount(original["min_node_count"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedMinNodeCount); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["minNodeCount"] = transformedMinNodeCount
+		}
+
+		transformedTimeZone, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesTimeZone(original["time_zone"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedTimeZone); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["timeZone"] = transformedTimeZone
+		}
+
+		transformedDisabled, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDisabled(original["disabled"], d, config)
+		if err != nil {
+			return nil, err
+		} else {
+			transformed["disabled"] = transformedDisabled
+		}
+
+		transformedDescription, err := expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDescription(original["description"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedDescription); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["description"] = transformedDescription
+		}
+
+		req = append(req, transformed)
+	}
+	return req, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesName(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesCronExpression(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDurationSec(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesMinNodeCount(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesTimeZone(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDisabled(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstanceReadPoolConfigAutoScalingConfigSchedulesDescription(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
 
@@ -2177,6 +2909,20 @@ func expandAlloydbInstancePscInstanceConfig(v interface{}, d tpgresource.Terrafo
 		transformed["pscAutoConnections"] = transformedPscAutoConnections
 	}
 
+	transformedPscAutoDnsState, err := expandAlloydbInstancePscInstanceConfigPscAutoDnsState(original["psc_auto_dns_state"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedPscAutoDnsState); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["pscAutoDnsState"] = transformedPscAutoDnsState
+	}
+
+	transformedPscAutoConnectionPolicyState, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionPolicyState(original["psc_auto_connection_policy_state"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedPscAutoConnectionPolicyState); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["pscAutoConnectionPolicyState"] = transformedPscAutoConnectionPolicyState
+	}
+
 	return transformed, nil
 }
 
@@ -2269,6 +3015,27 @@ func expandAlloydbInstancePscInstanceConfigPscAutoConnections(v interface{}, d t
 			transformed["consumerNetworkStatus"] = transformedConsumerNetworkStatus
 		}
 
+		transformedServiceConnectionPolicy, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicy(original["service_connection_policy"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedServiceConnectionPolicy); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["serviceConnectionPolicy"] = transformedServiceConnectionPolicy
+		}
+
+		transformedServiceConnectionPolicyCreationState, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicyCreationState(original["service_connection_policy_creation_state"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedServiceConnectionPolicyCreationState); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["serviceConnectionPolicyCreationState"] = transformedServiceConnectionPolicyCreationState
+		}
+
+		transformedDnsAutomationInfos, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfos(original["dns_automation_infos"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedDnsAutomationInfos); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["dnsAutomationInfos"] = transformedDnsAutomationInfos
+		}
+
 		req = append(req, transformed)
 	}
 	return req, nil
@@ -2291,6 +3058,62 @@ func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsStatus(v interface{
 }
 
 func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsConsumerNetworkStatus(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicy(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsServiceConnectionPolicyCreationState(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfos(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	req := make([]interface{}, 0, len(l))
+	for _, raw := range l {
+		if raw == nil {
+			continue
+		}
+		original := raw.(map[string]interface{})
+		transformed := make(map[string]interface{})
+
+		transformedState, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosState(original["state"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedState); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["state"] = transformedState
+		}
+
+		transformedFullyQualifiedDomainName, err := expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosFullyQualifiedDomainName(original["fully_qualified_domain_name"], d, config)
+		if err != nil {
+			return nil, err
+		} else if val := reflect.ValueOf(transformedFullyQualifiedDomainName); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+			transformed["fullyQualifiedDomainName"] = transformedFullyQualifiedDomainName
+		}
+
+		req = append(req, transformed)
+	}
+	return req, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosState(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionsDnsAutomationInfosFullyQualifiedDomainName(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoDnsState(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandAlloydbInstancePscInstanceConfigPscAutoConnectionPolicyState(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
 
@@ -2537,6 +3360,9 @@ func ResourceAlloydbInstanceFlatten(d *schema.ResourceData, meta interface{}, re
 		return fmt.Errorf("Error reading Instance: %s", err)
 	}
 	if err = d.Set("psc_instance_config", flattenAlloydbInstancePscInstanceConfig(res["pscInstanceConfig"], d, config)); err != nil {
+		return fmt.Errorf("Error reading Instance: %s", err)
+	}
+	if err = d.Set("psc_instance_info", flattenAlloydbInstancePscInstanceInfo(res["pscInstanceInfo"], d, config)); err != nil {
 		return fmt.Errorf("Error reading Instance: %s", err)
 	}
 	if err = d.Set("network_config", flattenAlloydbInstanceNetworkConfig(res["networkConfig"], d, config)); err != nil {
