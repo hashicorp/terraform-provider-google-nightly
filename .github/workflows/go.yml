@@ -22,7 +22,7 @@ permissions:
 jobs:
   build:
     name: Build & Test
-    runs-on: [self-hosted, ubuntu-22.04-x64, large] # for internal repositories
+    runs-on: ubuntu-latest
     steps:
 
     - name: Check out code
