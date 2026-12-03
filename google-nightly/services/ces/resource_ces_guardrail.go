@@ -415,7 +415,8 @@ should only be enabled in rare situations.`,
 Possible values:
 SIMPLE_STRING_MATCH
 WORD_BOUNDARY_STRING_MATCH
-REGEXP_MATCH`,
+REGEXP_MATCH
+SENSITIVE_WORDS`,
 						},
 						"banned_contents": {
 							Type:        schema.TypeList,
@@ -446,6 +447,18 @@ REGEXP_MATCH`,
 							Optional:    true,
 							Description: `If true, diacritics are ignored during matching.`,
 						},
+						"sensitive_words_exemptions": {
+							Type:     schema.TypeList,
+							Optional: true,
+							Description: `Entries of the sensitive words list that this guardrail allows. Only
+valid when match_type is SENSITIVE_WORDS. Each value must equal a list
+entry (case-insensitive, surrounding whitespace ignored); other values
+have no effect. Applies to this guardrail only. At most 1000 entries of
+up to 256 characters each.`,
+							Elem: &schema.Schema{
+								Type: schema.TypeString,
+							},
+						},
 					},
 				},
 			},
@@ -474,11 +487,7 @@ violating the policy based on the LLM classification.`,
 							Description: `Defines when to apply the policy check during the conversation. If set to
 'POLICY_SCOPE_UNSPECIFIED', the policy will be applied to the user input.
 When applying the policy to the agent response, additional latency will
-be introduced before the agent can respond.
-Possible values:
-USER_QUERY
-AGENT_RESPONSE
-USER_QUERY_AND_AGENT_RESPONSE Possible values: ["USER_QUERY", "AGENT_RESPONSE", "USER_QUERY_AND_AGENT_RESPONSE"]`,
+be introduced before the agent can respond. Possible values: ["USER_QUERY", "AGENT_RESPONSE", "USER_QUERY_AND_AGENT_RESPONSE"]`,
 						},
 						"prompt": {
 							Type:        schema.TypeString,
@@ -672,27 +681,52 @@ unsafe.`,
 										Type:         schema.TypeString,
 										Required:     true,
 										ValidateFunc: verify.ValidateEnum([]string{"HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_SEXUALLY_EXPLICIT"}),
-										Description: `The harm category.
-Possible values:
-HARM_CATEGORY_HATE_SPEECH
-HARM_CATEGORY_DANGEROUS_CONTENT
-HARM_CATEGORY_HARASSMENT
-HARM_CATEGORY_SEXUALLY_EXPLICIT Possible values: ["HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_SEXUALLY_EXPLICIT"]`,
+										Description:  `The harm category. Possible values: ["HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_SEXUALLY_EXPLICIT"]`,
 									},
 									"threshold": {
 										Type:         schema.TypeString,
 										Required:     true,
 										ValidateFunc: verify.ValidateEnum([]string{"BLOCK_LOW_AND_ABOVE", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_ONLY_HIGH", "BLOCK_NONE", "OFF"}),
-										Description: `The harm block threshold.
-Possible values:
-BLOCK_LOW_AND_ABOVE
-BLOCK_MEDIUM_AND_ABOVE
-BLOCK_ONLY_HIGH
-BLOCK_NONE
-OFF Possible values: ["BLOCK_LOW_AND_ABOVE", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_ONLY_HIGH", "BLOCK_NONE", "OFF"]`,
+										Description:  `The harm block threshold. Possible values: ["BLOCK_LOW_AND_ABOVE", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_ONLY_HIGH", "BLOCK_NONE", "OFF"]`,
 									},
 								},
 							},
+						},
+					},
+				},
+			},
+			"supervisor": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				Description: `Guardrail that runs supervisor intervention.`,
+				MaxItems:    1,
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"detection_mode": {
+							Type:     schema.TypeString,
+							Optional: true,
+							Description: `The detection mode of the supervisor.
+Possible values:
+NON_BLOCKING
+BLOCKING
+See the [API reference](https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rpc/google.cloud.ces.v1#google.cloud.ces.v1.Guardrail.Supervisor.DetectionMode) for more details.`,
+						},
+						"type": {
+							Type:     schema.TypeString,
+							Optional: true,
+							Description: `The type of the supervisor.
+Possible values:
+INVALID_TEXT
+LANGUAGE_SHIFT
+SPEAKER_SHIFT
+AUDIO_MISMATCH
+MISSING_TOOL_CALL
+CUSTOM
+CHOPPY_AUDIO
+PROFANITY
+THOUGHT_LEAKAGE
+AUTOMATED_BOT
+See the [API reference](https://docs.cloud.google.com/customer-engagement-ai/conversational-agents/ps/reference/rpc/google.cloud.ces.v1#google.cloud.ces.v1.Guardrail.Supervisor.Type) for more details.`,
 						},
 					},
 				},
@@ -805,6 +839,12 @@ func resourceCESGuardrailCreate(d *schema.ResourceData, meta interface{}) error 
 		return err
 	} else if v, ok := d.GetOkExists("model_safety"); !tpgresource.IsEmptyValue(reflect.ValueOf(modelSafetyProp)) && (ok || !reflect.DeepEqual(v, modelSafetyProp)) {
 		obj["modelSafety"] = modelSafetyProp
+	}
+	supervisorProp, err := expandCESGuardrailSupervisor(d.Get("supervisor"), d, config)
+	if err != nil {
+		return err
+	} else if v, ok := d.GetOkExists("supervisor"); !tpgresource.IsEmptyValue(reflect.ValueOf(supervisorProp)) && (ok || !reflect.DeepEqual(v, supervisorProp)) {
+		obj["supervisor"] = supervisorProp
 	}
 
 	url, err := tpgresource.ReplaceVars(d, config, transport_tpg.BaseUrl(Product, config)+"projects/{{project}}/locations/{{location}}/apps/{{app}}/guardrails?guardrailId={{guardrail_id}}")
@@ -1088,6 +1128,12 @@ func resourceCESGuardrailUpdate(d *schema.ResourceData, meta interface{}) error 
 	} else if v, ok := d.GetOkExists("model_safety"); !tpgresource.IsEmptyValue(reflect.ValueOf(v)) && (ok || !reflect.DeepEqual(v, modelSafetyProp)) {
 		obj["modelSafety"] = modelSafetyProp
 	}
+	supervisorProp, err := expandCESGuardrailSupervisor(d.Get("supervisor"), d, config)
+	if err != nil {
+		return err
+	} else if v, ok := d.GetOkExists("supervisor"); !tpgresource.IsEmptyValue(reflect.ValueOf(v)) && (ok || !reflect.DeepEqual(v, supervisorProp)) {
+		obj["supervisor"] = supervisorProp
+	}
 
 	url, err := tpgresource.ReplaceVars(d, config, transport_tpg.BaseUrl(Product, config)+"projects/{{project}}/locations/{{location}}/apps/{{app}}/guardrails/{{name}}")
 	if err != nil {
@@ -1132,6 +1178,10 @@ func resourceCESGuardrailUpdate(d *schema.ResourceData, meta interface{}) error 
 
 	if d.HasChange("model_safety") {
 		updateMask = append(updateMask, "modelSafety")
+	}
+
+	if d.HasChange("supervisor") {
+		updateMask = append(updateMask, "supervisor")
 	}
 	// updateMask is a URL parameter but not present in the schema, so ReplaceVars
 	// won't set it
@@ -1509,6 +1559,8 @@ func flattenCESGuardrailContentFilter(v interface{}, d *schema.ResourceData, con
 		flattenCESGuardrailContentFilterBannedContentsInAgentResponse(original["bannedContentsInAgentResponse"], d, config)
 	transformed["banned_contents_in_user_input"] =
 		flattenCESGuardrailContentFilterBannedContentsInUserInput(original["bannedContentsInUserInput"], d, config)
+	transformed["sensitive_words_exemptions"] =
+		flattenCESGuardrailContentFilterSensitiveWordsExemptions(original["sensitiveWordsExemptions"], d, config)
 	transformed["disregard_diacritics"] =
 		flattenCESGuardrailContentFilterDisregardDiacritics(original["disregardDiacritics"], d, config)
 	transformed["match_type"] =
@@ -1524,6 +1576,10 @@ func flattenCESGuardrailContentFilterBannedContentsInAgentResponse(v interface{}
 }
 
 func flattenCESGuardrailContentFilterBannedContentsInUserInput(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenCESGuardrailContentFilterSensitiveWordsExemptions(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
 	return v
 }
 
@@ -1806,6 +1862,29 @@ func flattenCESGuardrailName(v interface{}, d *schema.ResourceData, config *tran
 		return v
 	}
 	return tpgresource.GetResourceNameFromSelfLink(v.(string))
+}
+
+func flattenCESGuardrailSupervisor(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	if v == nil {
+		return nil
+	}
+	original := v.(map[string]interface{})
+	if len(original) == 0 {
+		return nil
+	}
+	transformed := make(map[string]interface{})
+	transformed["detection_mode"] =
+		flattenCESGuardrailSupervisorDetectionMode(original["detectionMode"], d, config)
+	transformed["type"] =
+		flattenCESGuardrailSupervisorType(original["type"], d, config)
+	return []interface{}{transformed}
+}
+func flattenCESGuardrailSupervisorDetectionMode(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenCESGuardrailSupervisorType(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
 }
 
 func flattenCESGuardrailUpdateTime(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
@@ -2274,6 +2353,13 @@ func expandCESGuardrailContentFilter(v interface{}, d tpgresource.TerraformResou
 		transformed["bannedContentsInUserInput"] = transformedBannedContentsInUserInput
 	}
 
+	transformedSensitiveWordsExemptions, err := expandCESGuardrailContentFilterSensitiveWordsExemptions(original["sensitive_words_exemptions"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedSensitiveWordsExemptions); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["sensitiveWordsExemptions"] = transformedSensitiveWordsExemptions
+	}
+
 	transformedDisregardDiacritics, err := expandCESGuardrailContentFilterDisregardDiacritics(original["disregard_diacritics"], d, config)
 	if err != nil {
 		return nil, err
@@ -2300,6 +2386,10 @@ func expandCESGuardrailContentFilterBannedContentsInAgentResponse(v interface{},
 }
 
 func expandCESGuardrailContentFilterBannedContentsInUserInput(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandCESGuardrailContentFilterSensitiveWordsExemptions(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
 
@@ -2706,6 +2796,43 @@ func expandCESGuardrailModelSafetySafetySettingsThreshold(v interface{}, d tpgre
 	return v, nil
 }
 
+func expandCESGuardrailSupervisor(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	l := v.([]interface{})
+	if len(l) == 0 || l[0] == nil {
+		return nil, nil
+	}
+	raw := l[0]
+	original := raw.(map[string]interface{})
+	transformed := make(map[string]interface{})
+
+	transformedDetectionMode, err := expandCESGuardrailSupervisorDetectionMode(original["detection_mode"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedDetectionMode); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["detectionMode"] = transformedDetectionMode
+	}
+
+	transformedType, err := expandCESGuardrailSupervisorType(original["type"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedType); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["type"] = transformedType
+	}
+
+	return transformed, nil
+}
+
+func expandCESGuardrailSupervisorDetectionMode(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandCESGuardrailSupervisorType(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
 func resourceCESGuardrailPostCreateSetComputedFields(d *schema.ResourceData, meta interface{}, res map[string]interface{}) error {
 	config := meta.(*transport_tpg.Config)
 	if err := d.Set("name", flattenCESGuardrailName(res["name"], d, config)); err != nil {
@@ -2751,6 +2878,9 @@ func ResourceCESGuardrailFlatten(d *schema.ResourceData, meta interface{}, res m
 		return fmt.Errorf("Error reading Guardrail: %s", err)
 	}
 	if err = d.Set("name", flattenCESGuardrailName(res["name"], d, config)); err != nil {
+		return fmt.Errorf("Error reading Guardrail: %s", err)
+	}
+	if err = d.Set("supervisor", flattenCESGuardrailSupervisor(res["supervisor"], d, config)); err != nil {
 		return fmt.Errorf("Error reading Guardrail: %s", err)
 	}
 	if err = d.Set("update_time", flattenCESGuardrailUpdateTime(res["updateTime"], d, config)); err != nil {

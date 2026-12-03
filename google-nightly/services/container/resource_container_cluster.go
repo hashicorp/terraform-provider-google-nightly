@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
@@ -134,6 +135,7 @@ var (
 		"addons_config.0.high_scale_checkpointing_config",
 		"addons_config.0.istio_config",
 		"addons_config.0.kalm_config",
+		"addons_config.0.wiz_sensor_config",
 	}
 
 	privateClusterConfigKeys = []string{
@@ -655,6 +657,40 @@ func ResourceContainerCluster() *schema.Resource {
 									"enabled": {
 										Type:     schema.TypeBool,
 										Required: true,
+									},
+								},
+							},
+						},
+						"wiz_sensor_config": {
+							Type:         schema.TypeList,
+							Optional:     true,
+							Computed:     true,
+							AtLeastOneOf: addonsConfigKeys,
+							MaxItems:     1,
+							Description:  `Configuration for the Wiz Sensor addon.`,
+							Elem: &schema.Resource{
+								Schema: map[string]*schema.Schema{
+									"enabled": {
+										Type:        schema.TypeBool,
+										Required:    true,
+										Description: `Whether the Wiz Sensor addon is enabled for this cluster. It is disabled by default; set enabled = true to enable.`,
+									},
+									"registry_secret_uri": {
+										Type:         schema.TypeString,
+										Optional:     true,
+										RequiredWith: []string{"addons_config.0.wiz_sensor_config.0.api_key_secret_uri"},
+										Description:  `The GCP Secret Manager URI for the Wiz registry secret. Format: "projects/{project_id}/secrets/{secret_name}/versions/{version}" or "projects/{project_id}/locations/{location_id}/secrets/{secret_name}/versions/{version}".`,
+									},
+									"api_key_secret_uri": {
+										Type:         schema.TypeString,
+										Optional:     true,
+										RequiredWith: []string{"addons_config.0.wiz_sensor_config.0.registry_secret_uri"},
+										Description:  `The GCP Secret Manager URI for the Wiz API key secret. Format: "projects/{project_id}/secrets/{secret_name}/versions/{version}" or "projects/{project_id}/locations/{location_id}/secrets/{secret_name}/versions/{version}".`,
+									},
+									"proxy_secret_uri": {
+										Type:        schema.TypeString,
+										Optional:    true,
+										Description: `The GCP Secret Manager URI for the Wiz proxy configuration. Format: "projects/{project_id}/secrets/{secret_name}/versions/{version}" or "projects/{project_id}/locations/{location_id}/secrets/{secret_name}/versions/{version}".`,
 									},
 								},
 							},
@@ -2313,6 +2349,7 @@ func ResourceContainerCluster() *schema.Resource {
 									"allow_external_traffic": {
 										Type:        schema.TypeBool,
 										Optional:    true,
+										Computed:    true,
 										Description: `Controls whether user traffic is allowed over this endpoint. Note that GCP-managed services may still use the endpoint even if this is false.`,
 									},
 									"enable_k8s_tokens_via_dns": {
@@ -2339,6 +2376,7 @@ func ResourceContainerCluster() *schema.Resource {
 									"enabled": {
 										Type:        schema.TypeBool,
 										Optional:    true,
+										Computed:    true,
 										Description: `Controls whether to allow direct IP access.`,
 									},
 								},
@@ -3056,6 +3094,26 @@ func ResourceContainerCluster() *schema.Resource {
 					},
 				},
 			},
+			"control_plane_egress": {
+				Type:        schema.TypeList,
+				Optional:    true,
+				MaxItems:    1,
+				Computed:    true,
+				Description: `Configuration for restricting egress traffic from the cluster's control plane.`,
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"mode": {
+							Type:         schema.TypeString,
+							Required:     true,
+							ValidateFunc: validation.StringInSlice([]string{"VIA_CONTROL_PLANE", "NONE"}, false),
+							Description: `The level of restriction for egress traffic from the control plane.
+ Accepted values are:
+* VIA_CONTROL_PLANE: The control plane VM instances keep their external IP addresses, and egress traffic from the API server is not restricted.
+* NONE: The control plane VM instances have no external IP addresses, and direct egress traffic from the API server is blocked.`,
+						},
+					},
+				},
+			},
 			"rbac_binding_config": {
 				Type:        schema.TypeList,
 				Optional:    true,
@@ -3253,7 +3311,7 @@ func resourceContainerClusterCreate(d *schema.ResourceData, meta interface{}) er
 		Name:                        clusterName,
 		InitialNodeCount:            int64(d.Get("initial_node_count").(int)),
 		MaintenancePolicy:           expandMaintenancePolicy(d, meta),
-		ControlPlaneEndpointsConfig: expandControlPlaneEndpointsConfig(d),
+		ControlPlaneEndpointsConfig: expandControlPlaneEndpointsConfig(d, true),
 		InitialClusterVersion:       d.Get("min_master_version").(string),
 		ClusterIpv4Cidr:             d.Get("cluster_ipv4_cidr").(string),
 		Description:                 d.Get("description").(string),
@@ -3461,6 +3519,10 @@ func resourceContainerClusterCreate(d *schema.ResourceData, meta interface{}) er
 
 	if v, ok := d.GetOk("node_creation_config"); ok {
 		cluster.NodeCreationConfig = expandNodeCreationConfig(v)
+	}
+
+	if v, ok := d.GetOk("control_plane_egress"); ok {
+		cluster.ControlPlaneEgress = expandControlPlaneEgress(v)
 	}
 
 	if v, ok := d.GetOk("rbac_binding_config"); ok {
@@ -4101,6 +4163,10 @@ func resourceContainerClusterRead(d *schema.ResourceData, meta interface{}) erro
 		return err
 	}
 
+	if err := d.Set("control_plane_egress", flattenControlPlaneEgress(cluster.ControlPlaneEgress)); err != nil {
+		return err
+	}
+
 	if err := d.Set("rbac_binding_config", flattenRBACBindingConfig(cluster.RbacBindingConfig)); err != nil {
 		return err
 	}
@@ -4202,7 +4268,7 @@ func resourceContainerClusterUpdate(d *schema.ResourceData, meta interface{}) er
 		d.HasChange("private_cluster_config.0.master_global_access_config") {
 		req := &container.UpdateClusterRequest{
 			Update: &container.ClusterUpdate{
-				DesiredControlPlaneEndpointsConfig: expandControlPlaneEndpointsConfig(d),
+				DesiredControlPlaneEndpointsConfig: expandControlPlaneEndpointsConfig(d, false),
 			},
 		}
 
@@ -4246,6 +4312,39 @@ func resourceContainerClusterUpdate(d *schema.ResourceData, meta interface{}) er
 			}
 
 			log.Printf("[INFO] GKE cluster %s stack type has been updated", d.Id())
+		}
+	}
+
+	workloadIdentityUpdated := false
+	secretSyncUpdated := false
+	if wizSensorNeedsSecretSync(d) {
+		if isEnablingWorkloadIdentity(d) {
+			req := &container.UpdateClusterRequest{
+				Update: &container.ClusterUpdate{
+					DesiredWorkloadIdentityConfig: expandWorkloadIdentityConfig(d.Get("workload_identity_config")),
+				},
+			}
+			updateF := updateFunc(req, "updating GKE cluster workload identity config")
+			// Call update serially.
+			if err := updateF(); err != nil {
+				return err
+			}
+			log.Printf("[INFO] GKE cluster %s workload identity config has been updated", d.Id())
+			workloadIdentityUpdated = true
+		}
+
+		if isTransitioningSecretSyncToEnabled(d) {
+			req := &container.UpdateClusterRequest{
+				Update: &container.ClusterUpdate{
+					DesiredSecretSyncConfig: expandSecretSyncConfig(d.Get("secret_sync_config")),
+				},
+			}
+			updateF := updateFunc(req, "updating GKE secret sync add-on")
+			// Call update serially.
+			if err := updateF(); err != nil {
+				return err
+			}
+			secretSyncUpdated = true
 		}
 	}
 
@@ -5075,7 +5174,22 @@ func resourceContainerClusterUpdate(d *schema.ResourceData, meta interface{}) er
 		log.Printf("[INFO] GKE cluster %s secret manager csi add-on has been updated", d.Id())
 	}
 
-	if d.HasChange("secret_sync_config") {
+	if !workloadIdentityUpdated && isEnablingWorkloadIdentity(d) {
+		req := &container.UpdateClusterRequest{
+			Update: &container.ClusterUpdate{
+				DesiredWorkloadIdentityConfig: expandWorkloadIdentityConfig(d.Get("workload_identity_config")),
+			},
+		}
+		updateF := updateFunc(req, "updating GKE cluster workload identity config")
+		// Call update serially.
+		if err := updateF(); err != nil {
+			return err
+		}
+		log.Printf("[INFO] GKE cluster %s workload identity config has been updated", d.Id())
+		workloadIdentityUpdated = true
+	}
+
+	if d.HasChange("secret_sync_config") && !secretSyncUpdated {
 		req := &container.UpdateClusterRequest{}
 		if c, ok := d.GetOk("secret_sync_config"); !ok {
 			req.Update = &container.ClusterUpdate{
@@ -5095,7 +5209,7 @@ func resourceContainerClusterUpdate(d *schema.ResourceData, meta interface{}) er
 		}
 	}
 
-	if d.HasChange("workload_identity_config") {
+	if d.HasChange("workload_identity_config") && !workloadIdentityUpdated {
 		// Because GKE uses a non-RESTful update function, when removing the
 		// feature you need to specify a fairly full request body or it fails:
 		// "update": {"desiredWorkloadIdentityConfig": {"identityNamespace": ""}}
@@ -5579,6 +5693,23 @@ func resourceContainerClusterUpdate(d *schema.ResourceData, meta interface{}) er
 		}
 	}
 
+	if d.HasChange("control_plane_egress") {
+		req := &container.UpdateClusterRequest{
+			Update: &container.ClusterUpdate{
+				DesiredControlPlaneEgress: expandControlPlaneEgress(
+					d.Get("control_plane_egress"),
+				),
+			},
+		}
+		updateF := updateFunc(req, "updating control plane egress")
+		// Call update serially.
+		if err := updateF(); err != nil {
+			return err
+		}
+
+		log.Printf("[INFO] GKE cluster %s control plane egress has been updated", d.Id())
+	}
+
 	if d.HasChange("rbac_binding_config") {
 		req := &container.UpdateClusterRequest{
 			Update: &container.ClusterUpdate{
@@ -6022,7 +6153,68 @@ func expandClusterAddonsConfig(configured interface{}) *container.AddonsConfig {
 		}
 	}
 
+	if v, ok := config["wiz_sensor_config"]; ok && len(v.([]interface{})) > 0 && v.([]interface{})[0] != nil {
+		addon := v.([]interface{})[0].(map[string]interface{})
+		ac.WizSensorConfig = &container.WizSensorConfig{
+			Enabled:           addon["enabled"].(bool),
+			RegistrySecretUri: addon["registry_secret_uri"].(string),
+			ApiKeySecretUri:   addon["api_key_secret_uri"].(string),
+			ProxySecretUri:    addon["proxy_secret_uri"].(string),
+			ForceSendFields:   []string{"Enabled"},
+		}
+	}
+
 	return ac
+}
+
+// wizSensorNeedsSecretSync reports whether addons_config is changing to an enabled
+// wiz_sensor_config with at least one Secret Manager URI configured.
+func wizSensorNeedsSecretSync(d *schema.ResourceData) bool {
+	if !d.HasChange("addons_config") {
+		return false
+	}
+	ac, ok := d.GetOk("addons_config")
+	if !ok {
+		return false
+	}
+	expanded := expandClusterAddonsConfig(ac)
+	if expanded == nil || expanded.WizSensorConfig == nil || !expanded.WizSensorConfig.Enabled {
+		return false
+	}
+	wiz := expanded.WizSensorConfig
+	return wiz.RegistrySecretUri != "" || wiz.ApiKeySecretUri != "" || wiz.ProxySecretUri != ""
+}
+
+// isEnablingWorkloadIdentity reports whether workload_identity_config is changing to a
+// non-empty workload_pool.
+func isEnablingWorkloadIdentity(d *schema.ResourceData) bool {
+	if !d.HasChange("workload_identity_config") {
+		return false
+	}
+	v, ok := d.GetOk("workload_identity_config")
+	if !ok {
+		return false
+	}
+	wic := expandWorkloadIdentityConfig(v)
+	return wic != nil && wic.WorkloadPool != ""
+}
+
+// isTransitioningSecretSyncToEnabled reports whether secret_sync_config is transitioning
+// from disabled/unset to enabled = true. Rotation-only updates when enabled was already
+// true return false so they remain ordered after min_master_version.
+func isTransitioningSecretSyncToEnabled(d *schema.ResourceData) bool {
+	if !d.HasChange("secret_sync_config") {
+		return false
+	}
+	oldRaw, newRaw := d.GetChange("secret_sync_config")
+	var oldCfg, newCfg *container.SecretSyncConfig
+	if oldRaw != nil {
+		oldCfg = expandSecretSyncConfig(oldRaw)
+	}
+	if newRaw != nil {
+		newCfg = expandSecretSyncConfig(newRaw)
+	}
+	return (oldCfg == nil || !oldCfg.Enabled) && newCfg != nil && newCfg.Enabled
 }
 
 func expandPodCidrOverprovisionConfig(configured interface{}) *container.PodCIDROverprovisionConfig {
@@ -6268,7 +6460,8 @@ func expandMaintenancePolicy(d *schema.ResourceData, meta interface{}) *containe
 					Recurrence:     rmw["recurrence"].(string),
 				},
 			},
-			ResourceVersion: resourceVersion,
+			DisruptionBudget: budget,
+			ResourceVersion:  resourceVersion,
 		}
 
 		if _, ok := rmw["delay_until"]; ok && len(rmw["delay_until"].([]interface{})) == 1 {
@@ -6624,6 +6817,15 @@ func flattenNodeCreationConfig(ncc *container.NodeCreationConfig) []map[string]i
 	return []map[string]interface{}{result}
 }
 
+func flattenControlPlaneEgress(cpe *container.ControlPlaneEgress) []map[string]interface{} {
+	if cpe == nil {
+		return nil
+	}
+	result := make(map[string]interface{})
+	result["mode"] = cpe.Mode
+	return []map[string]interface{}{result}
+}
+
 func flattenAdditionalPodRangesConfig(ipAllocationPolicy *container.IPAllocationPolicy) []map[string]interface{} {
 	if ipAllocationPolicy == nil {
 		return nil
@@ -6739,8 +6941,14 @@ func expandMasterAuthorizedNetworksConfig(d *schema.ResourceData) *container.Mas
 	if v, ok := d.GetOk("master_authorized_networks_config.0.cidr_blocks"); ok {
 		result.CidrBlocks = expandManCidrBlocks(v)
 	}
-	if v, ok := d.GetOkExists("master_authorized_networks_config.0.gcp_public_cidrs_access_enabled"); ok {
-		result.GcpPublicCidrsAccessEnabled = v.(bool)
+	// gcp_public_cidrs_access_enabled is Optional+Computed, so d.Get and d.GetOkExists also return
+	// the value read back from state when it is omitted from config, which is false when GKE left
+	// the field unset. GKE treats an explicit false as an opt-out and, on PSC clusters, starts
+	// enforcing reserved-range validation that rejects non-internet-routable CIDRs, so only send
+	// the field when it is set in raw config and otherwise let GKE keep or default its value.
+	gcpPublicCidrsPath := cty.GetAttrPath("master_authorized_networks_config").IndexInt(0).GetAttr("gcp_public_cidrs_access_enabled")
+	if val, diags := d.GetRawConfigAt(gcpPublicCidrsPath); !diags.HasError() && !val.IsNull() && val.IsKnown() {
+		result.GcpPublicCidrsAccessEnabled = val.True()
 		result.ForceSendFields = append(result.ForceSendFields, "GcpPublicCidrsAccessEnabled")
 	}
 	if v, ok := d.GetOkExists("master_authorized_networks_config.0.private_endpoint_enforcement_enabled"); ok {
@@ -6779,6 +6987,23 @@ func expandNodeCreationConfig(configured interface{}) *container.NodeCreationCon
 	if v, ok := nodeCreationConfig["node_creation_mode"]; ok {
 		if mode, ok := v.(string); ok && mode != "" {
 			result.NodeCreationMode = mode
+		}
+	}
+	return &result
+}
+
+func expandControlPlaneEgress(configured interface{}) *container.ControlPlaneEgress {
+	l, ok := configured.([]interface{})
+	if len(l) == 0 || l[0] == nil || !ok {
+		return nil
+	}
+
+	controlPlaneEgress := l[0].(map[string]interface{})
+	result := container.ControlPlaneEgress{}
+
+	if v, ok := controlPlaneEgress["mode"]; ok {
+		if mode, ok := v.(string); ok && mode != "" {
+			result.Mode = mode
 		}
 	}
 	return &result
@@ -6917,10 +7142,22 @@ func expandDefaultEnablePrivateNodes(d *schema.ResourceData) bool {
 	return false
 }
 
-func expandControlPlaneEndpointsConfig(d *schema.ResourceData) *container.ControlPlaneEndpointsConfig {
+// expandControlPlaneEndpointsConfig builds the control plane endpoints config for cluster
+// create (isCreate = true) and update requests.
+//
+// Direct IP access (ip_endpoints_config.enabled) and DNS external traffic
+// (dns_endpoint_config.allow_external_traffic) are only sent when explicitly set in raw config,
+// so GKE applies its own defaults when they are omitted on create (for example, DNS-based access
+// with direct IP access disabled on newer GKE versions) and preserves existing settings on update.
+func expandControlPlaneEndpointsConfig(d *schema.ResourceData, isCreate bool) *container.ControlPlaneEndpointsConfig {
 	dns := &container.DNSEndpointConfig{}
-	if v := d.Get("control_plane_endpoints_config.0.dns_endpoint_config.0.allow_external_traffic"); v != nil {
-		dns.AllowExternalTraffic = v.(bool)
+	allowExternalTrafficPath := cty.GetAttrPath("control_plane_endpoints_config").IndexInt(0).
+		GetAttr("dns_endpoint_config").IndexInt(0).
+		GetAttr("allow_external_traffic")
+	if val, diags := d.GetRawConfigAt(allowExternalTrafficPath); !diags.HasError() && !val.IsNull() && val.IsKnown() {
+		dns.AllowExternalTraffic = val.True()
+		// The API client drops false bools unless they are force-sent, so an explicit
+		// allow_external_traffic = false must be force-sent.
 		dns.ForceSendFields = append(dns.ForceSendFields, "AllowExternalTraffic")
 	}
 
@@ -6934,27 +7171,44 @@ func expandControlPlaneEndpointsConfig(d *schema.ResourceData) *container.Contro
 		dns.ForceSendFields = append(dns.ForceSendFields, "EnableK8sCertsViaDns")
 	}
 
-	ip := &container.IPEndpointsConfig{
-		Enabled:         true,
-		ForceSendFields: []string{"Enabled"},
-	}
-	if v := d.Get("private_cluster_config.0.private_endpoint_subnetwork"); v != nil {
-		ip.PrivateEndpointSubnetwork = v.(string)
-		ip.ForceSendFields = append(ip.ForceSendFields, "PrivateEndpointSubnetwork")
-	}
-	if v := d.Get("control_plane_endpoints_config.0.ip_endpoints_config.#"); v != 0 {
-		ip.Enabled = d.Get("control_plane_endpoints_config.0.ip_endpoints_config.0.enabled").(bool)
+	ip := &container.IPEndpointsConfig{}
+	ipEnabledPath := cty.GetAttrPath("control_plane_endpoints_config").IndexInt(0).
+		GetAttr("ip_endpoints_config").IndexInt(0).
+		GetAttr("enabled")
+	if val, diags := d.GetRawConfigAt(ipEnabledPath); !diags.HasError() && !val.IsNull() && val.IsKnown() {
+		ip.Enabled = val.True()
+		ip.ForceSendFields = []string{"Enabled"}
 
 		if !ip.Enabled {
+			if v, ok := d.GetOk("private_cluster_config.0.private_endpoint_subnetwork"); ok {
+				ip.PrivateEndpointSubnetwork = v.(string)
+				ip.ForceSendFields = append(ip.ForceSendFields, "PrivateEndpointSubnetwork")
+			}
 			return &container.ControlPlaneEndpointsConfig{
 				DnsEndpointConfig: dns,
 				IpEndpointsConfig: ip,
 			}
 		}
+	} else if !isCreate &&
+		d.Get("control_plane_endpoints_config.0.ip_endpoints_config.#") != 0 &&
+		!d.Get("control_plane_endpoints_config.0.ip_endpoints_config.0.enabled").(bool) {
+		// On update, when ip_endpoints_config.0.enabled is omitted in config and state indicates
+		// IP endpoints are disabled on the cluster, return early before populating IP-endpoint
+		// fields so GKE does not reject dns_endpoint_config updates on DNS-only clusters.
+		return &container.ControlPlaneEndpointsConfig{
+			DnsEndpointConfig: dns,
+			IpEndpointsConfig: ip,
+		}
 	}
+	// When ip_endpoints_config.0.enabled is omitted in config, Enabled is left unset so GKE picks
+	// the default on create and preserves the cluster's existing setting on update.
 	if v := d.Get("private_cluster_config.0.enable_private_endpoint"); v != nil {
 		ip.EnablePublicEndpoint = !v.(bool)
 		ip.ForceSendFields = append(ip.ForceSendFields, "EnablePublicEndpoint")
+	}
+	if v := d.Get("private_cluster_config.0.private_endpoint_subnetwork"); v != nil {
+		ip.PrivateEndpointSubnetwork = v.(string)
+		ip.ForceSendFields = append(ip.ForceSendFields, "PrivateEndpointSubnetwork")
 	}
 	if v := d.Get("private_cluster_config.0.master_global_access_config.0.enabled"); v != nil {
 		ip.GlobalAccess = v.(bool)
@@ -7840,6 +8094,17 @@ func flattenClusterAddonsConfig(c *container.AddonsConfig) []map[string]interfac
 		}
 	}
 
+	if c.WizSensorConfig != nil {
+		result["wiz_sensor_config"] = []map[string]interface{}{
+			{
+				"enabled":             c.WizSensorConfig.Enabled,
+				"registry_secret_uri": c.WizSensorConfig.RegistrySecretUri,
+				"api_key_secret_uri":  c.WizSensorConfig.ApiKeySecretUri,
+				"proxy_secret_uri":    c.WizSensorConfig.ProxySecretUri,
+			},
+		}
+	}
+
 	return []map[string]interface{}{result}
 }
 
@@ -8232,6 +8497,7 @@ func flattenMaintenancePolicy(mp *container.MaintenancePolicy) []map[string]inte
 					},
 				},
 				"maintenance_exclusion": exclusions,
+				"disruption_budget":     budget,
 			},
 		}
 

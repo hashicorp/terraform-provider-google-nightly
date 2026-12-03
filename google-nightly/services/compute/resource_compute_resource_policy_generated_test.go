@@ -610,7 +610,6 @@ func TestAccComputeResourcePolicy_resourcePolicyWorkloadPolicyAcceleratorTopolog
 func testAccComputeResourcePolicy_resourcePolicyWorkloadPolicyAcceleratorTopologyModeExample(context map[string]interface{}) string {
 	return acctest.Nprintf(`
 resource "google_compute_resource_policy" "bar" {
-  provider = google-beta
   name   = "%{name}"
   region = "europe-west1"
   workload_policy {

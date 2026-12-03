@@ -59,6 +59,7 @@ resource "google_dialogflow_conversation_profile" "basic_profile" {
   }
   stt_config {
     use_gemini_asr = true
+    profanity_filter = true
     gemini_asr_config {
       silence_duration_ms         = 1000
       prefix_padding_ms           = 500
@@ -699,6 +700,10 @@ The following arguments are supported:
   The speech model used in speech to text.
   Possible values are: `SPEECH_MODEL_VARIANT_UNSPECIFIED`, `USE_BEST_AVAILABLE`, `USE_STANDARD`, `USE_ENHANCED`.
 
+* `profanity_filter` -
+  (Optional)
+  If set to true, the server will attempt to filter out profanities, replacing all but the initial character in each filtered word with asterisks, e.g. "f***". If set to false or omitted, profanities won't be filtered out.
+
 * `model` -
   (Optional)
   Which Speech model to select.
@@ -716,6 +721,14 @@ The following arguments are supported:
 * `language_code` -
   (Optional)
   The language of the supplied audio.
+
+* `alternative_language_codes` -
+  (Optional)
+  Defines the list of other language codes in addition to the one provided
+  by the conversation profile that may be detected as the language code for
+  the utterances over the conversation. See [Language
+  Support](https://cloud.google.com/dialogflow/docs/reference/language)
+  for a list of the currently supported language codes.
 
 * `enable_word_info` -
   (Optional)

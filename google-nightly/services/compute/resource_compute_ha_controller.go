@@ -260,7 +260,6 @@ the stack_type.`,
 										ForceNew:     true,
 										ValidateFunc: verify.ValidateEnum([]string{"IPV4_ONLY", "IPV4_IPV6", "IPV6_ONLY", ""}),
 										Description: `Determine which IP addresses to automatically create.
-Possible values:
 - 'IPV4_ONLY': Assign IPv4 address only.
 - 'IPV4_IPV6': Assign both IPv4 and IPv6 addresses.
 - 'IPV6_ONLY': Assign IPv6 address only. Possible values: ["IPV4_ONLY", "IPV4_IPV6", "IPV6_ONLY"]`,
@@ -492,7 +491,7 @@ Limited to a single value.`,
 							Optional:     true,
 							ForceNew:     true,
 							ValidateFunc: verify.ValidateEnum([]string{"NO_RESERVATION", "ANY_RESERVATION", "SPECIFIC_RESERVATION", ""}),
-							Description: `Specifies the type of reservation from which this instance can consume resources. Possible values:
+							Description: `Specifies the type of reservation from which this instance can consume resources.
 - 'NO_RESERVATION': The instance doesn't consume any reservations, even if existing, matching reservations have capacity available.
 - 'ANY_RESERVATION': The instance automatically consumes any reservation with matching properties.
 - 'SPECIFIC_RESERVATION': The instance consumes a specific, matching reservation. You must also provide key and values to consume the reservation. Otherwise, you encounter errors. Possible values: ["NO_RESERVATION", "ANY_RESERVATION", "SPECIFIC_RESERVATION"]`,
@@ -519,7 +518,6 @@ func computeHaControllerZoneConfigurationZoneConfigurationNodeAffinitiesSchema()
 				ForceNew:     true,
 				ValidateFunc: verify.ValidateEnum([]string{"IN", "NOT_IN"}),
 				Description: `Defines the operation of node selection.
-Possible values:
 - 'IN': Requires Compute Engine to seek for matched nodes.
 - 'NOT_IN': Requires Compute Engine to avoid certain nodes. Possible values: ["IN", "NOT_IN"]`,
 			},

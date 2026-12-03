@@ -164,6 +164,7 @@ must be in the same location as the auto protection policy.`,
 						"resource_type": {
 							Type:     schema.TypeString,
 							Required: true,
+							ForceNew: true,
 							Description: `The type of resource that this policy automatically protects, for example
 'compute.googleapis.com/Instance' or 'compute.googleapis.com/Disk'.`,
 						},
@@ -247,7 +248,7 @@ value is equal to any of the listed values. Currently, only one value is support
 			"etag": {
 				Type:        schema.TypeString,
 				Computed:    true,
-				Description: `The etag of the auto protection policy, used for optimistic concurrency control.`,
+				Description: `The etag of the auto protection policy.`,
 			},
 			"name": {
 				Type:     schema.TypeString,

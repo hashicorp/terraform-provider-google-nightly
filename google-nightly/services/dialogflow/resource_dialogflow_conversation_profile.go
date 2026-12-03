@@ -904,6 +904,18 @@ Expects the format "projects/<Project ID>/locations/<Location ID>/topics/<Topic 
 				MaxItems:    1,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
+						"alternative_language_codes": {
+							Type:     schema.TypeList,
+							Optional: true,
+							Description: `Defines the list of other language codes in addition to the one provided
+by the conversation profile that may be detected as the language code for
+the utterances over the conversation. See [Language
+Support](https://cloud.google.com/dialogflow/docs/reference/language)
+for a list of the currently supported language codes.`,
+							Elem: &schema.Schema{
+								Type: schema.TypeString,
+							},
+						},
 						"audio_encoding": {
 							Type:         schema.TypeString,
 							Optional:     true,
@@ -963,6 +975,11 @@ Expects the format "projects/<Project ID>/locations/<Location ID>/topics/<Topic 
 							Optional: true,
 							Description: `Which Speech model to select.
 Leave this field unspecified to use Agent Speech settings for model selection.`,
+						},
+						"profanity_filter": {
+							Type:        schema.TypeBool,
+							Optional:    true,
+							Description: `If set to true, the server will attempt to filter out profanities, replacing all but the initial character in each filtered word with asterisks, e.g. "f***". If set to false or omitted, profanities won't be filtered out.`,
 						},
 						"sample_rate_hertz": {
 							Type:        schema.TypeInt,
@@ -2481,6 +2498,8 @@ func flattenDialogflowConversationProfileSttConfig(v interface{}, d *schema.Reso
 	transformed := make(map[string]interface{})
 	transformed["speech_model_variant"] =
 		flattenDialogflowConversationProfileSttConfigSpeechModelVariant(original["speechModelVariant"], d, config)
+	transformed["profanity_filter"] =
+		flattenDialogflowConversationProfileSttConfigProfanityFilter(original["profanityFilter"], d, config)
 	transformed["model"] =
 		flattenDialogflowConversationProfileSttConfigModel(original["model"], d, config)
 	transformed["audio_encoding"] =
@@ -2489,6 +2508,8 @@ func flattenDialogflowConversationProfileSttConfig(v interface{}, d *schema.Reso
 		flattenDialogflowConversationProfileSttConfigSampleRateHertz(original["sampleRateHertz"], d, config)
 	transformed["language_code"] =
 		flattenDialogflowConversationProfileSttConfigLanguageCode(original["languageCode"], d, config)
+	transformed["alternative_language_codes"] =
+		flattenDialogflowConversationProfileSttConfigAlternativeLanguageCodes(original["alternativeLanguageCodes"], d, config)
 	transformed["enable_word_info"] =
 		flattenDialogflowConversationProfileSttConfigEnableWordInfo(original["enableWordInfo"], d, config)
 	transformed["use_timeout_based_endpointing"] =
@@ -2500,6 +2521,10 @@ func flattenDialogflowConversationProfileSttConfig(v interface{}, d *schema.Reso
 	return []interface{}{transformed}
 }
 func flattenDialogflowConversationProfileSttConfigSpeechModelVariant(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenDialogflowConversationProfileSttConfigProfanityFilter(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
 	return v
 }
 
@@ -2529,6 +2554,10 @@ func flattenDialogflowConversationProfileSttConfigSampleRateHertz(v interface{},
 }
 
 func flattenDialogflowConversationProfileSttConfigLanguageCode(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
+	return v
+}
+
+func flattenDialogflowConversationProfileSttConfigAlternativeLanguageCodes(v interface{}, d *schema.ResourceData, config *transport_tpg.Config) interface{} {
 	return v
 }
 
@@ -4114,6 +4143,13 @@ func expandDialogflowConversationProfileSttConfig(v interface{}, d tpgresource.T
 		transformed["speechModelVariant"] = transformedSpeechModelVariant
 	}
 
+	transformedProfanityFilter, err := expandDialogflowConversationProfileSttConfigProfanityFilter(original["profanity_filter"], d, config)
+	if err != nil {
+		return nil, err
+	} else {
+		transformed["profanityFilter"] = transformedProfanityFilter
+	}
+
 	transformedModel, err := expandDialogflowConversationProfileSttConfigModel(original["model"], d, config)
 	if err != nil {
 		return nil, err
@@ -4140,6 +4176,13 @@ func expandDialogflowConversationProfileSttConfig(v interface{}, d tpgresource.T
 		return nil, err
 	} else if val := reflect.ValueOf(transformedLanguageCode); val.IsValid() && !tpgresource.IsEmptyValue(val) {
 		transformed["languageCode"] = transformedLanguageCode
+	}
+
+	transformedAlternativeLanguageCodes, err := expandDialogflowConversationProfileSttConfigAlternativeLanguageCodes(original["alternative_language_codes"], d, config)
+	if err != nil {
+		return nil, err
+	} else if val := reflect.ValueOf(transformedAlternativeLanguageCodes); val.IsValid() && !tpgresource.IsEmptyValue(val) {
+		transformed["alternativeLanguageCodes"] = transformedAlternativeLanguageCodes
 	}
 
 	transformedEnableWordInfo, err := expandDialogflowConversationProfileSttConfigEnableWordInfo(original["enable_word_info"], d, config)
@@ -4177,6 +4220,10 @@ func expandDialogflowConversationProfileSttConfigSpeechModelVariant(v interface{
 	return v, nil
 }
 
+func expandDialogflowConversationProfileSttConfigProfanityFilter(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
 func expandDialogflowConversationProfileSttConfigModel(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
@@ -4190,6 +4237,10 @@ func expandDialogflowConversationProfileSttConfigSampleRateHertz(v interface{}, 
 }
 
 func expandDialogflowConversationProfileSttConfigLanguageCode(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
+	return v, nil
+}
+
+func expandDialogflowConversationProfileSttConfigAlternativeLanguageCodes(v interface{}, d tpgresource.TerraformResourceData, config *transport_tpg.Config) (interface{}, error) {
 	return v, nil
 }
 
